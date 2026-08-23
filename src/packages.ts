@@ -390,10 +390,17 @@ interface LoadedFromDir {
 
 function resolveEsmFromDir(name: string, dir: string): string | null {
   // Resolve as if importing from `dir` without writing any loader file there.
+  // Some Node 20 releases ignore the second `parent` argument of
+  // import.meta.resolve and silently resolve against this module instead,
+  // returning a bogus sibling path without throwing. Treat any answer that is
+  // not an existing file under `dir` as "not resolvable here" so loadFromDir
+  // falls back to the CJS resolver.
   try {
     const parent = pathToFileURL(join(dir, "__resolve__.mjs")).href;
     const resolved = import.meta.resolve(name, parent);
-    return resolved.startsWith("file:") ? resolved : null;
+    const base = pathToFileURL(dir).href.replace(/\/?$/, "/");
+    if (!resolved.startsWith("file:") || !resolved.startsWith(base)) return null;
+    return existsSync(fileURLToPath(resolved)) ? resolved : null;
   } catch {
     return null;
   }
