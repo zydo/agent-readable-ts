@@ -41,15 +41,14 @@ console.log(agentHelp(new Sensor()));
 npm install agent-readable-ts
 ```
 
-For one-off CLI use:
+For one-off CLI use, two parallel series:
 
 ```sh
-npx agent-readable-ts commander
-npm exec -- agent-readable-ts commander:Command
-pnpm dlx agent-readable-ts ./src/widget.ts:Widget
+npx agent-readable-ts commander        # npm series
+pnpm dlx agent-readable-ts commander   # pnpm series
 ```
 
-See [Getting Started](docs/getting-started.md) for full install and CLI usage.
+See [Getting Started](docs/getting-started.md) for both series, repeated-use installs, and full CLI usage.
 
 ## Documentation
 

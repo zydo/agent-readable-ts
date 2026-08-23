@@ -64,18 +64,47 @@ If no export name is given for a package, all exports are listed. If no export
 name is given for a file, the module namespace object is documented.
 
 `.ts` files load through Node's built-in type stripping (enabled by default on
-Node 22.18+). On older runtimes, register a TypeScript loader such as tsx first,
-for example `NODE_OPTIONS="--import tsx" npx agent-readable-ts ./src/widget.ts:Widget`.
+Node 22.18+). On older runtimes, register a TypeScript loader such as tsx first
+(installed in the project — a global tsx is not visible to `--import`), for
+example `NODE_OPTIONS="--import tsx" npx agent-readable-ts ./src/widget.ts:Widget`.
 
-## One-Off Execution
+## One-Off CLI Use
 
-Use one of these when you do not want to add a dependency to the current project:
+Two tool options (`npx` and `pnpm`) — pick whichever matches your package manager. Each one-off command runs the CLI without adding a dependency to the current project, and the downloaded package is cached, so repeat runs start instantly. Replace `commander` with any installed package, Node builtin, or local file target.
+
+### npm
 
 ```sh
+# One-off — npx fetches and caches the CLI
 npx agent-readable-ts commander
-npm exec -- agent-readable-ts commander:Command
-pnpm dlx agent-readable-ts ./src/widget.ts:Widget
+
+# Repeated use — install once globally, then run the bare command
+npm install -g agent-readable-ts
+agent-readable-ts commander
 ```
+
+### pnpm
+
+```sh
+# One-off — pnpm's equivalent of npx
+pnpm dlx agent-readable-ts commander
+
+# Repeated use — install once globally, then run the bare command
+pnpm add -g agent-readable-ts
+agent-readable-ts commander
+```
+
+`yarn dlx` and `bunx` work the same way.
+
+## Your Own Project
+
+One-off runs resolve packages from the current project's `node_modules` first and load local files by path, so your own code needs no install:
+
+```sh
+npx agent-readable-ts ./src/widget.ts:Widget
+```
+
+`.ts` files load through Node's built-in type stripping (enabled by default on Node 22.18+); on older runtimes register a loader such as tsx first — see [CLI Usage](#cli-usage).
 
 ## On-Demand Package Fetching
 
