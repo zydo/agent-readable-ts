@@ -17,9 +17,10 @@ function exitCode(err: ExecFileException | null): number {
 function runCli(
   args: string[],
   env?: Record<string, string>,
+  cwd?: string,
 ): Promise<{ stdout: string; stderr: string; code: number | null }> {
   return new Promise((resolve) => {
-    const options = { timeout: 30000, env: { ...process.env, ...env } };
+    const options = { timeout: 30000, cwd, env: { ...process.env, ...env } };
     const child = execFile("node", [CLI_PATH, ...args], options, (err, stdout, stderr) => {
       resolve({
         stdout: stdout ?? "",
@@ -286,5 +287,83 @@ export declare class Client {
     const result = await runCli(["commander:DoesNotExist"]);
     assert.equal(result.code, 1);
     assert.ok(result.stderr.includes("not found"));
+  });
+
+  // ── node: builtins ───────────────────────────────────────────────────────────
+
+  it("lists builtin module exports", async () => {
+    const result = await runCli(["node:util"]);
+    assert.equal(result.code, 0);
+    assert.ok(result.stdout.includes("# node:util"));
+    assert.ok(result.stdout.includes("## Exports"));
+    assert.ok(result.stdout.includes("`format(...)` function"));
+    assert.ok(result.stdout.includes("`TextDecoder` class"));
+  });
+
+  it("documents a builtin export with @types/node signatures", async () => {
+    const result = await runCli(["node:util:format"]);
+    assert.equal(result.code, 0);
+    assert.ok(result.stdout.includes("# format"));
+    assert.ok(result.stdout.includes("## Signature"));
+    assert.ok(result.stdout.includes("format(format"));
+    assert.ok(result.stdout.includes("): string"));
+  });
+
+  it("documents a builtin class with inherited @types/node methods", async () => {
+    const result = await runCli(["node:fs:ReadStream"]);
+    assert.equal(result.code, 0);
+    assert.ok(result.stdout.includes("# ReadStream"));
+    assert.ok(result.stdout.includes("close(callback"));
+  });
+
+  it("prints error for an unknown builtin", async () => {
+    const result = await runCli(["node:not-a-real-builtin-zzz"]);
+    assert.equal(result.code, 1);
+    assert.ok(result.stderr.includes("Cannot import"));
+  });
+
+  // ── resolution from the current project ──────────────────────────────────────
+
+  it("resolves a package from the current project when the CLI lives elsewhere", async () => {
+    const project = join(FIXTURES_DIR, "project");
+    const packageDir = join(project, "node_modules", "cwdclient");
+    mkdirSync(packageDir, { recursive: true });
+    writeFileSync(
+      join(packageDir, "package.json"),
+      JSON.stringify({ name: "cwdclient", version: "1.0.0", type: "module", main: "index.js", types: "index.d.ts" }),
+    );
+    writeFileSync(join(packageDir, "index.js"), `
+export class Client {
+  run(input) {}
+}
+`);
+    writeFileSync(join(packageDir, "index.d.ts"), `
+export declare class Client {
+  run(input: string): Promise<void>;
+}
+`);
+
+    // The CLI binary sits in this repo; the package only exists in the fixture
+    // project. Resolution must find it via the subprocess cwd, not via the
+    // CLI's own node_modules or the (empty) cache.
+    const result = await runCli(
+      ["cwdclient:Client"],
+      { AGENT_READABLE_CACHE: join(FIXTURES_DIR, "unused-cache") },
+      project,
+    );
+    assert.equal(result.code, 0);
+    assert.ok(result.stdout.includes("# Client"));
+    assert.ok(result.stdout.includes("run(input: string): Promise<void>"));
+  });
+
+  it("hints at ./ when a package-like name is a local directory", async () => {
+    mkdirSync(join(FIXTURES_DIR, "src", "widget"), { recursive: true });
+    const result = await runCli(
+      ["src/widget"],
+      { AGENT_READABLE_CACHE: join(FIXTURES_DIR, "cache-hint") },
+      FIXTURES_DIR,
+    );
+    assert.equal(result.code, 1);
+    assert.ok(result.stderr.includes('did you mean "./src/widget"'));
   });
 });

@@ -6,9 +6,24 @@ import {
   parseTypeSignatures,
   listPackageExports,
   resolvePackageTypesPath,
+  resolveBuiltinTypesPath,
 } from "../src/source-types.js";
 
 const FIXTURES_DIR = join(import.meta.dirname, "..", ".source-types-fixtures");
+
+// ── resolveBuiltinTypesPath ─────────────────────────────────────────────────────
+
+describe("resolveBuiltinTypesPath", () => {
+  it("finds the @types/node declaration for a builtin", () => {
+    const p = resolveBuiltinTypesPath("node:fs");
+    assert.ok(p);
+    assert.ok(p.endsWith(join("@types", "node", "fs.d.ts")));
+  });
+
+  it("returns null for a module @types/node does not declare", () => {
+    assert.equal(resolveBuiltinTypesPath("node:not-a-real-builtin-zzz"), null);
+  });
+});
 
 // ── parseTypeSignatures ─────────────────────────────────────────────────────────
 

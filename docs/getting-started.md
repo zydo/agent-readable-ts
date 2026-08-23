@@ -9,7 +9,7 @@ as a CLI for inspecting local files or npm packages.
 npm install agent-readable-ts
 ```
 
-Node 20 or newer is required.
+Node 20.6 or newer is required.
 
 ## Library Usage
 
@@ -28,12 +28,13 @@ but it cannot recover TypeScript-only types from compiled JavaScript.
 
 ## CLI Usage
 
-The CLI can inspect installed npm packages, local JavaScript files, and local
-TypeScript files.
+The CLI can inspect installed npm packages, Node builtins, local JavaScript
+files, and local TypeScript files.
 
 ```sh
 npx agent-readable-ts commander
 npx agent-readable-ts commander:Command
+npx agent-readable-ts node:fs:ReadStream
 npx agent-readable-ts ./src/widget.ts:Widget
 ```
 
@@ -45,10 +46,13 @@ Usage:
 ```sh
 agent-readable-ts [--install] <package-name>[:<export-name>]
 agent-readable-ts <module-path>[:<export-name>]
+agent-readable-ts node:<builtin>[:<export-name>]
 ```
 
 - `package-name`: an installed npm package, such as `commander`, `pino`, or
   `@scope/package`.
+- `builtin`: a Node builtin module, such as `node:fs` or `node:util`. Type
+  signatures come from `@types/node` when it is installed.
 - `module-path`: a `.js`, `.mjs`, `.cjs`, or `.ts` file path relative to the
   current directory.
 - `export-name`: the named export to document. Use dots for nested access, such
@@ -59,8 +63,9 @@ agent-readable-ts <module-path>[:<export-name>]
 If no export name is given for a package, all exports are listed. If no export
 name is given for a file, the module namespace object is documented.
 
-`.ts` files require `tsx`. It is included as a dev dependency in this repo, and
-`npx` resolves it automatically when running from this package.
+`.ts` files load through Node's built-in type stripping (enabled by default on
+Node 22.18+). On older runtimes, register a TypeScript loader such as tsx first,
+for example `NODE_OPTIONS="--import tsx" npx agent-readable-ts ./src/widget.ts:Widget`.
 
 ## One-Off Execution
 
@@ -74,8 +79,11 @@ pnpm dlx agent-readable-ts ./src/widget.ts:Widget
 
 ## On-Demand Package Fetching
 
-Packages already installed in the current project load directly. For anything
-else, the CLI refuses to fetch unless `--install` is passed:
+Packages are resolved in order: from the current project's `node_modules`, then
+from the CLI's own install, then from the cache. This means one-off runs such as
+`npx agent-readable-ts <package>` see the packages your project already has
+installed. For anything not found, the CLI refuses to fetch unless `--install`
+is passed:
 
 ```sh
 npx agent-readable-ts --install left-pad
@@ -85,7 +93,8 @@ Fetched packages go into `~/.cache/agent-readable-ts`, or the directory named by
 `AGENT_READABLE_CACHE`. They are never installed into the current project.
 
 The install uses `npm install --ignore-scripts`, so package lifecycle scripts are
-not run. Cached packages load offline without requiring `--install` again.
+not run. Concurrent installs into the shared cache are serialized with a lock.
+Cached packages load offline without requiring `--install` again.
 
 ## Security
 

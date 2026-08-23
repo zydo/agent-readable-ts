@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { agentHelp } from "./index.js";
-import { resolvePackageTypesPath, listPackageExports } from "./source-types.js";
+import { resolvePackageTypesPath, listPackageExports, resolveBuiltinTypesPath } from "./source-types.js";
 import {
+  CliUsageError,
+  parseCliArgs,
   parseSpecifier,
   isBarePackageName,
   splitPackageSpec,
@@ -19,6 +21,7 @@ function usage(): never {
   process.stderr.write(
     "Usage: agent-readable-ts [--install] <module-path>[:<export-name>]\n" +
     "       agent-readable-ts [--install] <package-name>[:<export-name>]\n" +
+    "       agent-readable-ts node:<builtin>[:<export-name>]\n" +
     "\n" +
     "Options:\n" +
     "  --install  Allow fetching a package on demand (with npm install) when it\n" +
@@ -59,6 +62,28 @@ async function handleFile(modulePath: string, exportName: string | null): Promis
   process.stdout.write(agentHelp(target, typeSigs));
 }
 
+// ── node: builtin handling ─────────────────────────────────────────────────────
+
+async function handleBuiltin(modulePath: string, exportName: string | null): Promise<void> {
+  let mod: Record<string, unknown>;
+  try {
+    mod = (await import(modulePath)) as Record<string, unknown>;
+  } catch (err) {
+    fail(`Cannot import "${modulePath}": ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  // No export name: list all exports
+  if (!exportName) {
+    process.stdout.write(formatExportList(modulePath, listRuntimeExports(mod)));
+    return;
+  }
+
+  const target = walkExportPath(mod, exportName);
+  const dtsPath = resolveBuiltinTypesPath(modulePath);
+  const typeSigs = dtsPath ? loadTypeSigs(dtsPath, leafName(exportName)) : undefined;
+  process.stdout.write(agentHelp(target, typeSigs));
+}
+
 // ── package-based handling ─────────────────────────────────────────────────────
 
 async function handlePackage(spec: string, exportName: string | null, allowInstall: boolean): Promise<void> {
@@ -85,26 +110,20 @@ async function handlePackage(spec: string, exportName: string | null, allowInsta
 
 // ── main ───────────────────────────────────────────────────────────────────────
 
-const args = process.argv.slice(2);
-const allowInstall = args.includes("--install");
-const positional = args.filter((arg) => arg !== "--install");
-
-const unknownFlag = positional.find((arg) => arg.startsWith("--"));
-if (unknownFlag) {
-  process.stderr.write(`Error: Unknown option "${unknownFlag}"\n`);
-  usage();
-}
-
-const specifier = positional[0];
-if (!specifier) usage();
-
 try {
+  const { allowInstall, specifier } = parseCliArgs(process.argv.slice(2));
   const { modulePath, exportName } = parseSpecifier(specifier);
-  if (isBarePackageName(modulePath)) {
+  if (modulePath.startsWith("node:")) {
+    await handleBuiltin(modulePath, exportName);
+  } else if (isBarePackageName(modulePath)) {
     await handlePackage(modulePath, exportName, allowInstall);
   } else {
     await handleFile(modulePath, exportName);
   }
 } catch (err) {
+  if (err instanceof CliUsageError) {
+    process.stderr.write(`Error: ${err.message}\n`);
+    usage();
+  }
   fail(err instanceof Error ? err.message : String(err));
 }

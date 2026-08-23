@@ -1,6 +1,6 @@
 import { describe, it, before, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, realpathSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type * as Pkgs from "../src/packages.js";
@@ -41,6 +41,30 @@ describe("parseSpecifier", () => {
   });
   it("splits a scoped package with an export", () => {
     assert.deepEqual(pkgs.parseSpecifier("@scope/pkg:Thing"), { modulePath: "@scope/pkg", exportName: "Thing" });
+  });
+  it("keeps node: builtin prefixes intact", () => {
+    assert.deepEqual(pkgs.parseSpecifier("node:fs"), { modulePath: "node:fs", exportName: null });
+    assert.deepEqual(pkgs.parseSpecifier("node:fs/promises"), { modulePath: "node:fs/promises", exportName: null });
+  });
+  it("splits a node: builtin export at the second colon", () => {
+    assert.deepEqual(pkgs.parseSpecifier("node:util:format"), { modulePath: "node:util", exportName: "format" });
+  });
+});
+
+describe("parseCliArgs", () => {
+  it("parses a specifier and strips --install", () => {
+    assert.deepEqual(pkgs.parseCliArgs(["--install", "commander:Command"]), {
+      allowInstall: true,
+      specifier: "commander:Command",
+    });
+    assert.deepEqual(pkgs.parseCliArgs(["mod.ts"]), { allowInstall: false, specifier: "mod.ts" });
+  });
+  it("rejects unknown options", () => {
+    assert.throws(() => pkgs.parseCliArgs(["--bogus", "commander"]), /Unknown option "--bogus"/);
+  });
+  it("rejects a missing specifier", () => {
+    assert.throws(() => pkgs.parseCliArgs([]), /Missing/);
+    assert.throws(() => pkgs.parseCliArgs(["--install"]), /Missing/);
   });
 });
 
@@ -233,6 +257,64 @@ describe("local package load", () => {
   });
 });
 
+// ── install lock ────────────────────────────────────────────────────────────────
+
+describe("install lock", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "ar-lock-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("acquires, releases, and acquires again", () => {
+    const lockDir = pkgs.acquireInstallLock(dir);
+    assert.ok(existsSync(lockDir));
+    pkgs.releaseInstallLock(lockDir);
+    assert.ok(!existsSync(lockDir));
+    assert.equal(pkgs.acquireInstallLock(dir), join(dir, ".install-lock"));
+    pkgs.releaseInstallLock(lockDir);
+  });
+
+  it("breaks a stale lock left behind by a crashed install", () => {
+    const lockDir = join(dir, ".install-lock");
+    mkdirSync(lockDir);
+    const stale = new Date(Date.now() - 11 * 60_000);
+    utimesSync(lockDir, stale, stale);
+
+    const acquired = pkgs.acquireInstallLock(dir, 1000);
+    assert.ok(existsSync(acquired));
+    pkgs.releaseInstallLock(acquired);
+  });
+
+  it("times out while a fresh lock is held", () => {
+    mkdirSync(join(dir, ".install-lock"));
+    assert.throws(() => pkgs.acquireInstallLock(dir, 150), /Timed out/);
+  });
+});
+
+// ── not-installed error ─────────────────────────────────────────────────────────
+
+describe("notInstalledError", () => {
+  it("suggests npm install or --install", () => {
+    const message = pkgs.notInstalledError("zod", "zod", tmpdir()).message;
+    assert.ok(message.includes('Package "zod" is not installed'));
+    assert.ok(message.includes("--install"));
+  });
+
+  it("hints at the ./ prefix when the name matches a local directory", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ar-hint-"));
+    try {
+      mkdirSync(join(dir, "src", "widget"), { recursive: true });
+      const message = pkgs.notInstalledError("src/widget", "src/widget", dir).message;
+      assert.ok(message.includes('did you mean "./src/widget"'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 // ── on-demand load (no network) ─────────────────────────────────────────────────
 
 describe("on-demand package load", () => {
@@ -326,5 +408,50 @@ describe("on-demand package load", () => {
     // Node, ERR_MODULE_NOT_FOUND on older), so the local-import attempt
     // rethrows rather than falling through to on-demand install.
     await assert.rejects(() => pkgs.loadPackage("@", root), /Cannot import package "|"|Failed to install "@"|ERR_INVALID_MODULE_SPECIFIER/);
+  });
+
+  it("loadPackage resolves an installed package from the current directory before the cache", async () => {
+    const project = mkdtempSync(join(tmpdir(), "ar-project-"));
+    const pkgDir = join(project, "node_modules", "cwdpkg");
+    mkdirSync(pkgDir, { recursive: true });
+    writeFileSync(
+      join(pkgDir, "package.json"),
+      JSON.stringify({ name: "cwdpkg", version: "1.0.0", type: "module", main: "index.js", types: "index.d.ts" }),
+    );
+    writeFileSync(join(pkgDir, "index.js"), "export class Client { run() {} }\n");
+    writeFileSync(join(pkgDir, "index.d.ts"), "export declare class Client { run(input: string): void; }\n");
+
+    const prevCwd = process.cwd();
+    process.chdir(project);
+    try {
+      // The cache dir stays empty: cwd resolution must satisfy the load alone.
+      const loaded = await pkgs.loadPackage("cwdpkg", join(root, "unused-cache"));
+      assert.equal(realpathSync(loaded.typesDir), realpathSync(pkgDir));
+      assert.ok("Client" in loaded.mod);
+    } finally {
+      process.chdir(prevCwd);
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  it("loadPackage resolves a require-only package from the current directory", async () => {
+    const project = mkdtempSync(join(tmpdir(), "ar-project-cjs-"));
+    const pkgDir = join(project, "node_modules", "cjsonlycwd");
+    mkdirSync(pkgDir, { recursive: true });
+    writeFileSync(
+      join(pkgDir, "package.json"),
+      JSON.stringify({ name: "cjsonlycwd", version: "1.0.0", exports: { ".": { require: "./e.cjs" } } }),
+    );
+    writeFileSync(join(pkgDir, "e.cjs"), "module.exports = { tag: 'CWD-CJS' };\n");
+
+    const prevCwd = process.cwd();
+    process.chdir(project);
+    try {
+      const loaded = await pkgs.loadPackage("cjsonlycwd", join(root, "unused-cache"));
+      assert.deepEqual(loaded.mod.default, { tag: "CWD-CJS" });
+    } finally {
+      process.chdir(prevCwd);
+      rmSync(project, { recursive: true, force: true });
+    }
   });
 });

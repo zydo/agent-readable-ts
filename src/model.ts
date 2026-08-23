@@ -325,7 +325,8 @@ function argList(arity: number, paramNames?: string[]): string {
   return args.join(", ");
 }
 
-function formatTypedSig(typeSig: MethodTypeSignature): string {
+/** Format a `MethodTypeSignature` as a `(params): return` call suffix. */
+export function formatTypedSig(typeSig: MethodTypeSignature): string {
   const params = typeSig.params.length > 0
     ? typeSig.params.map((p) => `${p.name}: ${p.type}`).join(", ")
     : "";

@@ -2,7 +2,8 @@
 
 ## Which Node versions are supported?
 
-Node 20 or newer.
+Node 20.6 or newer. The CLI's package resolution uses the synchronous
+`import.meta.resolve()`, which is available from Node 20.6.
 
 ## Should I use the library API or the CLI?
 
@@ -44,12 +45,25 @@ TypeScript `private` and `protected` are compile-time constructs. The library
 excludes names starting with `_`, but runtime JavaScript cannot perfectly detect
 TypeScript visibility.
 
+## Why is `typescript` a dependency?
+
+The CLI uses the TypeScript compiler API to recover type signatures from `.ts`
+sources and declaration files. Bundling it keeps one-off runs such as
+`npx agent-readable-ts commander:Command` fully typed out of the box, at the
+cost of a larger install. The runtime reflection in `agentHelp()` itself does
+not need the compiler — if the compiler cannot be loaded, the library degrades
+to runtime-only signatures instead of failing.
+
 ## Does the CLI fetch packages automatically?
 
 No. Missing packages are only fetched when you pass `--install`.
 
 Fetched packages go into an isolated cache and are installed with
 `--ignore-scripts`. See [Getting Started](getting-started.md#on-demand-package-fetching).
+
+`--ignore-scripts` blocks package install scripts, but inspecting a package
+still executes its top-level code when it is imported — see
+[Security](getting-started.md#security).
 
 ## Is this the same as the Python package?
 

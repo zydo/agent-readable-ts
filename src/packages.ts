@@ -8,9 +8,10 @@
  */
 
 import { parseTypeSignatures } from "./source-types.js";
+import { formatTypedSig } from "./model.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { dirname, join } from "node:path";
-import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
@@ -24,6 +25,14 @@ export const CACHE_DIR =
 // ── specifier parsing ──────────────────────────────────────────────────────────
 
 export function parseSpecifier(specifier: string): { modulePath: string; exportName: string | null } {
+  // Node builtins keep their prefix ("node:fs"); a second colon names an export
+  // ("node:fs:ReadStream") so the prefix is never mistaken for a package name.
+  if (specifier.startsWith("node:")) {
+    const rest = specifier.slice("node:".length);
+    const builtinColon = rest.indexOf(":");
+    if (builtinColon === -1) return { modulePath: specifier, exportName: null };
+    return { modulePath: `node:${rest.slice(0, builtinColon)}`, exportName: rest.slice(builtinColon + 1) };
+  }
   const colonIdx = specifier.lastIndexOf(":");
   // Ignore a Windows drive-letter colon (e.g. "C:\path") so paths without an
   // explicit export are not split at the drive letter.
@@ -31,6 +40,26 @@ export function parseSpecifier(specifier: string): { modulePath: string; exportN
     return { modulePath: specifier, exportName: null };
   }
   return { modulePath: specifier.slice(0, colonIdx), exportName: specifier.slice(colonIdx + 1) };
+}
+
+// ── CLI argument parsing ───────────────────────────────────────────────────────
+
+/** Thrown for CLI argument errors; the CLI prints the message plus usage. */
+export class CliUsageError extends Error {}
+
+export interface CliArgs {
+  allowInstall: boolean;
+  specifier: string;
+}
+
+export function parseCliArgs(argv: string[]): CliArgs {
+  const allowInstall = argv.includes("--install");
+  const positional = argv.filter((arg) => arg !== "--install");
+  const unknownFlag = positional.find((arg) => arg.startsWith("--"));
+  if (unknownFlag) throw new CliUsageError(`Unknown option "${unknownFlag}"`);
+  const specifier = positional[0];
+  if (!specifier) throw new CliUsageError("Missing <module-path> or <package-name> argument.");
+  return { allowInstall, specifier };
 }
 
 export function isBarePackageName(modulePath: string): boolean {
@@ -108,9 +137,7 @@ export function formatExportList(packageName: string, exports: ExportDescriptor[
     if (e.kind === "function") {
       const sig = typeSigs?.get(e.name);
       if (sig) {
-        const params = sig.params.map((p) => `${p.name}: ${p.type}`).join(", ");
-        const ret = sig.returnType ? `: ${sig.returnType}` : "";
-        return `- \`${e.name}(${params})${ret}\` function`;
+        return `- \`${e.name}${formatTypedSig(sig)}\` function`;
       }
       return `- \`${e.name}(...)\` function`;
     }
@@ -145,6 +172,18 @@ export function isModuleNotFound(err: unknown): boolean {
   return code === "ERR_MODULE_NOT_FOUND" || code === "MODULE_NOT_FOUND";
 }
 
+export function notInstalledError(name: string, install: string, cwd: string = process.cwd()): Error {
+  let message =
+    `Package "${name}" is not installed. ` +
+    `Run "npm install ${install}" in your project, or re-run with --install to fetch it on demand.`;
+  // A bare-looking specifier that names an existing local path was probably
+  // meant as a file path; the leading "./" is what makes it one.
+  if (name.includes("/") && existsSync(resolve(cwd, name))) {
+    message += ` "${name}" also exists as a local path; did you mean "./${name}"?`;
+  }
+  return new Error(message);
+}
+
 export function isInstalledIn(name: string, dir: string): boolean {
   const req = createRequire(join(dir, "__resolve__.js"));
   try {
@@ -161,6 +200,78 @@ export function isInstalledIn(name: string, dir: string): boolean {
   }
 }
 
+// The cache directory is shared across processes (agents fan out CLI calls), so
+// concurrent installs must be serialized. mkdir is atomic: it succeeds for
+// exactly one process, which makes it a lock without a lockfile library.
+
+const LOCK_STALE_MS = 10 * 60_000;
+const LOCK_TIMEOUT_MS = 5 * 60_000;
+const LOCK_POLL_MS = 100;
+
+function tryAcquireLockDir(lockDir: string): boolean {
+  try {
+    mkdirSync(lockDir);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isStaleLockDir(lockDir: string): boolean {
+  const stats = statSync(lockDir, { throwIfNoEntry: false });
+  return stats !== undefined && Date.now() - stats.mtimeMs > LOCK_STALE_MS;
+}
+
+function sleepMs(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+export function acquireInstallLock(dir: string, timeoutMs: number = LOCK_TIMEOUT_MS): string {
+  const lockDir = join(dir, ".install-lock");
+  const deadline = Date.now() + timeoutMs;
+  while (!tryAcquireLockDir(lockDir)) {
+    if (isStaleLockDir(lockDir)) {
+      rmSync(lockDir, { recursive: true, force: true });
+      continue;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out waiting for a concurrent agent-readable-ts install in ${dir}.`);
+    }
+    sleepMs(LOCK_POLL_MS);
+  }
+  return lockDir;
+}
+
+export function releaseInstallLock(lockDir: string): void {
+  rmSync(lockDir, { recursive: true, force: true });
+}
+
+function runCacheInstall(install: string, dir: string): void {
+  process.stderr.write(`Installing ${install} on demand into ${dir} ...\n`);
+  try {
+    // Save into the cache's own package.json so previously fetched packages are
+    // not pruned as "extraneous" when a different package is installed later.
+    // --ignore-scripts prevents arbitrary lifecycle scripts from running.
+    execFileSync(
+      "npm",
+      [
+        "install",
+        install,
+        "--prefix",
+        dir,
+        "--save",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund",
+        "--loglevel=error",
+      ],
+      { stdio: ["ignore", "ignore", "inherit"] },
+    );
+  } catch (err) {
+    throw new Error(`Failed to install "${install}": ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 export function ensureCacheInstall(
   name: string,
   install: string,
@@ -172,36 +283,17 @@ export function ensureCacheInstall(
   if (!existsSync(pkgJson)) {
     writeFileSync(pkgJson, JSON.stringify({ name: "agent-readable-cache", private: true }) + "\n");
   }
-  if (!isInstalledIn(name, dir)) {
-    if (!allowInstall) {
-      throw new Error(
-        `Package "${name}" is not installed. ` +
-        `Run "npm install ${install}" in your project, or re-run with --install to fetch it on demand.`,
-      );
+  if (isInstalledIn(name, dir)) return dir;
+  if (!allowInstall) throw notInstalledError(name, install);
+
+  const lockDir = acquireInstallLock(dir);
+  try {
+    // Re-check under the lock: the holder may have installed the package.
+    if (!isInstalledIn(name, dir)) {
+      runCacheInstall(install, dir);
     }
-    process.stderr.write(`Installing ${install} on demand into ${dir} ...\n`);
-    try {
-      // Save into the cache's own package.json so previously fetched packages are
-      // not pruned as "extraneous" when a different package is installed later.
-      // --ignore-scripts prevents arbitrary lifecycle scripts from running.
-      execFileSync(
-        "npm",
-        [
-          "install",
-          install,
-          "--prefix",
-          dir,
-          "--save",
-          "--ignore-scripts",
-          "--no-audit",
-          "--no-fund",
-          "--loglevel=error",
-        ],
-        { stdio: ["ignore", "ignore", "inherit"] },
-      );
-    } catch (err) {
-      throw new Error(`Failed to install "${install}": ${err instanceof Error ? err.message : String(err)}`);
-    }
+  } finally {
+    releaseInstallLock(lockDir);
   }
   return dir;
 }
@@ -222,6 +314,11 @@ function packageJsonFromEntry(entryPath: string): string | null {
     dir = dirname(dir);
   }
   return null;
+}
+
+function packageRootFromEntry(entryPath: string): string | null {
+  const pkgJsonPath = packageJsonFromEntry(entryPath);
+  return pkgJsonPath ? dirname(pkgJsonPath) : null;
 }
 
 export function resolvePackageRootFromDir(name: string, dir: string): string | null {
@@ -286,6 +383,47 @@ export async function importFromDir(name: string, dir: string): Promise<Record<s
   }
 }
 
+interface LoadedFromDir {
+  mod: Record<string, unknown>;
+  root: string | null;
+}
+
+function resolveEsmFromDir(name: string, dir: string): string | null {
+  // Resolve as if importing from `dir` without writing any loader file there.
+  try {
+    const parent = pathToFileURL(join(dir, "__resolve__.mjs")).href;
+    const resolved = import.meta.resolve(name, parent);
+    return resolved.startsWith("file:") ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
+async function importEntryUrl(url: string, name: string): Promise<Record<string, unknown>> {
+  try {
+    return (await import(url)) as Record<string, unknown>;
+  } catch (err) {
+    // The package resolved, so a failure here is the package's own problem —
+    // do not fall through to the "not installed" path.
+    throw new Error(`Cannot import package "${name}": ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+async function loadFromDir(name: string, dir: string): Promise<LoadedFromDir | null> {
+  const resolvedUrl = resolveEsmFromDir(name, dir);
+  if (resolvedUrl) {
+    const entryPath = fileURLToPath(resolvedUrl);
+    return { mod: await importEntryUrl(resolvedUrl, name), root: packageRootFromEntry(entryPath) };
+  }
+  // ESM resolution refused (e.g. the exports map only offers a "require"
+  // condition); the CJS resolver and a direct file import cover those layouts.
+  const entry = resolveEntry(name, dir);
+  if (entry) {
+    return { mod: await importEntryUrl(pathToFileURL(entry).href, name), root: packageRootFromEntry(entry) };
+  }
+  return null;
+}
+
 export interface LoadedPackage {
   mod: Record<string, unknown>;
   typesDir: string;
@@ -298,7 +436,12 @@ export async function loadPackage(
 ): Promise<LoadedPackage> {
   const { name, install } = splitPackageSpec(spec);
 
-  // Prefer a copy already resolvable from the current project.
+  // Prefer a copy already resolvable from the current project: under npx the
+  // CLI's own location says nothing about what the user has installed, so cwd
+  // must be consulted first, not just the CLI's node_modules.
+  const fromCwd = await loadFromDir(name, process.cwd());
+  if (fromCwd) return { mod: fromCwd.mod, typesDir: fromCwd.root ?? process.cwd() };
+
   try {
     const mod = (await import(name)) as Record<string, unknown>;
     return { mod, typesDir: resolveLocalPackageRoot(name) ?? process.cwd() };

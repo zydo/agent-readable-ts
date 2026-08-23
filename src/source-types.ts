@@ -151,6 +151,15 @@ function resolveNodeSpecifier(specifier: string, fromFile: string): string | nul
   return null;
 }
 
+/**
+ * Resolve a `node:<module>` builtin to its `@types/node` declaration file,
+ * searching upward from `fromDir`. Returns `null` when `@types/node` is absent.
+ */
+export function resolveBuiltinTypesPath(modulePath: string, fromDir: string = process.cwd()): string | null {
+  // getSearchDirs walks up from the file's directory, so anchor a virtual file in fromDir.
+  return resolveNodeSpecifier(modulePath, resolve(fromDir, "__resolve__.ts"));
+}
+
 function resolveRelativeSpecifier(specifier: string, fromFile: string): string | null {
   if (!specifier.startsWith(".")) return null;
   const dir = dirname(fromFile);
