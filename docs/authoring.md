@@ -57,10 +57,8 @@ signatures, or JSDoc.
 ## Inheritance
 
 Notes accumulate across the inheritance chain in parent-to-child order.
-
-Unlike Python, TypeScript does not automatically merge notes from separate
-prototype methods. Implement `agentNotes()` on each class that has its own
-cross-method rules.
+Collection is automatic, like Python's MRO: implement `agentNotes()` on each
+class that has its own cross-method rules, and every class's section shows.
 
 ## `agentHelp()`
 
