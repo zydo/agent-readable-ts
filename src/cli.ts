@@ -104,8 +104,12 @@ async function handlePackage(spec: string, exportName: string | null, allowInsta
     return;
   }
 
-  // Specific export: walk and document
-  const target = walkExportPath(mod, exportName);
+  // When Node loads a CommonJS entry for a one-off CLI, the module
+  // namespace may expose only default even for named properties of exports.
+  const first = exportName.split(".")[0];
+  const useDefault = !(first in mod) && mod.default != null &&
+    Object.hasOwn(mod.default, first);
+  const target = walkExportPath(useDefault ? mod.default : mod, exportName);
   const typeSigs = dtsPath ? loadTypeSigs(dtsPath, leafName(exportName)) : undefined;
   process.stdout.write(agentHelp(target, typeSigs));
 }

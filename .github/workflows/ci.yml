@@ -22,3 +22,6 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+      - name: Check cold and cached one-off installs with npx and pnpm dlx
+        if: matrix.node-version == 22
+        run: bash test/one-off.sh

@@ -231,6 +231,68 @@ export default RuntimeClient;
     assert.ok(result.stdout.includes("`config` object"));
   });
 
+  it("finds named classes attached to a CommonJS default export", async () => {
+    const pkg = join(FIXTURES_DIR, "node_modules", "cjs-client");
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({
+      name: "cjs-client", main: "index.cjs", types: "index.d.ts",
+    }));
+    writeFileSync(join(pkg, "index.cjs"), `
+      class Client { send(x) {} }
+      module.exports = Object.fromEntries([["Client", Client]]);
+    `);
+    writeFileSync(join(pkg, "index.d.ts"), "export class Client { send(data: string): void }");
+    const result = await runCli(["cjs-client:Client"], {}, FIXTURES_DIR);
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /send\(data: string\): void/);
+  });
+
+  it("keeps inherited builtin signatures and split Buffer declarations", async () => {
+    const buffer = await runCli(["node:buffer:Buffer"]);
+    assert.equal(buffer.code, 0, buffer.stderr);
+    assert.match(buffer.stdout, /slice\(start: number, end: number\): Buffer/);
+    assert.match(buffer.stdout, /equals\(otherBuffer: Uint8Array/);
+    const stream = await runCli(["node:stream:Transform"]);
+    assert.equal(stream.code, 0, stream.stderr);
+    assert.match(stream.stdout, /## Public API/);
+    assert.match(stream.stdout, /getMaxListeners\(\): number/);
+  });
+
+  it("uses callable properties and re-exported base types from a consumer project on the first run", async () => {
+    const pkg = join(FIXTURES_DIR, "node_modules", "typed-client");
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({
+      name: "typed-client", type: "module", main: "./index.js", types: "./index.d.ts",
+    }));
+    writeFileSync(join(pkg, "index.js"), `
+      class Body { text() {} send(x) {} }
+      export class Client extends Body { clone() {} }
+    `);
+    writeFileSync(join(pkg, "index.d.ts"), `
+      import { C as Imported } from "./client.js";
+      export { Imported as Client };
+    `);
+    writeFileSync(join(pkg, "client.d.ts"), `
+      import Parent from "./body.js";
+      declare class ClientImpl extends Parent { clone(): ClientImpl; }
+      export { ClientImpl as C };
+    `);
+    writeFileSync(join(pkg, "body.d.ts"), `
+      declare class Body {
+        readonly text: () => Promise<string>;
+        send(data: Uint8Array): boolean;
+      }
+      export default Body;
+    `);
+    const first = await runCli(["typed-client:Client"], {}, FIXTURES_DIR);
+    assert.equal(first.code, 0, first.stderr);
+    assert.match(first.stdout, /text\(\): Promise<string>/);
+    assert.match(first.stdout, /send\(data: Uint8Array\): boolean/);
+    assert.match(first.stdout, /clone\(\): ClientImpl/);
+    const repeat = await runCli(["typed-client:Client"], {}, FIXTURES_DIR);
+    assert.equal(repeat.stdout, first.stdout);
+  });
+
   it("extracts types from an on-demand cached package", async () => {
     const cacheDir = join(FIXTURES_DIR, "typed-cache");
     const packageDir = join(cacheDir, "node_modules", "typedcache");

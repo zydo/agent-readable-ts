@@ -3,9 +3,11 @@
 import type { TypeSignatureMap, ParamTypeInfo } from "./model.js";
 import { createRequire } from "node:module";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, resolve, join } from "node:path";
 
-type TsApi = typeof import("typescript");
+import type * as TS from "typescript";
+
+type TsApi = typeof TS;
 
 let _ts: TsApi | null | undefined;
 
@@ -26,8 +28,8 @@ function getTs(): TsApi | null {
   return _ts;
 }
 
-function extractParams(params: unknown[]): ParamTypeInfo[] {
-  return (params as Array<{ name: { getText(): string }; type?: { getText(): string } }>).map((p) => ({
+function extractParams(params: readonly TS.ParameterDeclaration[]): ParamTypeInfo[] {
+  return params.map((p) => ({
     name: p.name.getText(),
     type: p.type ? p.type.getText().replace(/\s+/g, " ").trim() : "any",
   }));
@@ -51,33 +53,40 @@ function mergeDeclaredMembers(target: TypeSignatureMap, source: TypeSignatureMap
   }
 }
 
-function visitClass(ts: TsApi, node: unknown, result: TypeSignatureMap): void {
-  const decl = node as { members: unknown[] };
-  for (const member of decl.members) {
-    const m = member as {
-      name?: { getText(): string };
-      parameters?: unknown[];
-      type?: { getText(): string };
-      kind: number;
-    };
-    if (!m.name) continue;
-    if (isPrivateMember(ts, member)) continue;
+type InstanceDeclaration = TS.ClassDeclaration | TS.InterfaceDeclaration;
 
-    const name = m.name.getText();
-    if (m.kind === ts.SyntaxKind.MethodDeclaration && !result.has(m.name.getText())) {
-      markDeclaredMember(result, name);
+function visitClass(
+  ts: TsApi,
+  decl: InstanceDeclaration,
+  result: TypeSignatureMap,
+  functions: Map<string, TS.FunctionDeclaration>,
+): void {
+  for (const member of decl.members) {
+    if (!member.name || isPrivateMember(ts, member)) continue;
+    // Only the instance prototype is rendered. A static overload may have
+    // the same name but a different signature (e.g. EventEmitter.once).
+    if (ts.canHaveModifiers(member) && ts.getModifiers(member)?.some(m => m.kind === ts.SyntaxKind.StaticKeyword)) continue;
+    const name = member.name.getText();
+    if (result.has(name)) continue;
+
+    let signature: TS.SignatureDeclaration | undefined;
+    if (ts.isMethodDeclaration(member) || ts.isMethodSignature(member) || ts.isGetAccessorDeclaration(member)) {
+      signature = member;
+    } else if (ts.isPropertyDeclaration(member) || ts.isPropertySignature(member)) {
+      // A runtime prototype method can be declared as a readonly function field.
+      let type = member.type;
+      while (type && ts.isParenthesizedTypeNode(type)) type = type.type;
+      if (type && ts.isFunctionTypeNode(type)) signature = type;
+      if (type && ts.isTypeQueryNode(type)) signature = functions.get(type.exprName.getText());
+    } else {
+      continue;
+    }
+    markDeclaredMember(result, name);
+    if (signature) {
       result.set(name, {
-        params: extractParams(m.parameters ?? []),
-        returnType: m.type ? m.type.getText().replace(/\s+/g, " ").trim() : null,
+        params: extractParams(signature.parameters),
+        returnType: signature.type?.getText().replace(/\s+/g, " ").trim() ?? null,
       });
-    } else if (m.kind === ts.SyntaxKind.GetAccessor && !result.has(m.name.getText())) {
-      markDeclaredMember(result, name);
-      result.set(name, {
-        params: [],
-        returnType: m.type ? m.type.getText().replace(/\s+/g, " ").trim() : null,
-      });
-    } else if (m.kind === ts.SyntaxKind.PropertyDeclaration) {
-      markDeclaredMember(result, name);
     }
   }
 }
@@ -199,191 +208,49 @@ function getSearchDirs(fromFile: string): string[] {
 
 // ── AST visitor helpers ────────────────────────────────────────────────────────
 
-function collectClassAndFunc(
-  api: TsApi,
-  node: unknown,
-  exportName: string | null,
-  classMap: Map<string, unknown>,
-  result: TypeSignatureMap,
+function collectImportBindings(
+  api: TsApi, sf: TS.SourceFile | TS.ModuleBlock, bindings: Map<string, ImportBinding>,
 ): void {
-  const n = node as {
-    name?: { getText(): string };
-    kind: number;
-    parameters?: unknown[];
-    type?: { getText(): string };
-  };
-
-  if (api.isClassDeclaration(node as Parameters<typeof api.isClassDeclaration>[0]) && n.name) {
-    classMap.set(n.name.getText(), node);
-  }
-
-  if (api.isFunctionDeclaration(node as Parameters<typeof api.isFunctionDeclaration>[0]) && n.name) {
-    const fnName = n.name.getText();
-    if (!exportName || fnName === exportName) {
-      if (!result.has(fnName)) {
-        result.set(fnName, {
-          params: extractParams(n.parameters ?? []),
-          returnType: n.type ? n.type.getText().replace(/\s+/g, " ").trim() : null,
-        });
-      }
+  for (const stmt of sf.statements) {
+    if (!api.isImportDeclaration(stmt) || !api.isStringLiteral(stmt.moduleSpecifier)) continue;
+    const clause = stmt.importClause;
+    if (!clause) continue;
+    const specifier = stmt.moduleSpecifier.text;
+    if (clause.name) {
+      bindings.set(clause.name.text, { specifier, exportName: "default", namespace: false });
     }
-  }
-}
-
-function collectModuleBody(api: TsApi, node: unknown, visit: (n: unknown) => void): void {
-  if (!api.isModuleDeclaration(node as Parameters<typeof api.isModuleDeclaration>[0])) return;
-  const body = (node as { body?: { kind: number; statements?: unknown[] } }).body;
-  if (body && api.isModuleBlock(body as Parameters<typeof api.isModuleBlock>[0])) {
-    for (const stmt of (body as { statements: unknown[] }).statements) {
-      visit(stmt);
-    }
-  }
-}
-
-function collectImportBindings(api: TsApi, sf: unknown): Map<string, ImportBinding> {
-  const bindings = new Map<string, ImportBinding>();
-
-  api.forEachChild(sf as Parameters<typeof api.forEachChild>[0], (node: unknown) => {
-    if (!api.isImportDeclaration(node as Parameters<typeof api.isImportDeclaration>[0])) return;
-    const n = node as {
-      moduleSpecifier?: { text?: unknown };
-      importClause?: {
-        name?: { getText(): string };
-        namedBindings?: unknown;
-      };
-    };
-    const specifier = typeof n.moduleSpecifier?.text === "string" ? n.moduleSpecifier.text : null;
-    if (!specifier || !n.importClause) return;
-
-    const defaultName = n.importClause.name?.getText();
-    if (defaultName) {
-      bindings.set(defaultName, { specifier, exportName: defaultName, namespace: false });
-    }
-
-    const namedBindings = n.importClause.namedBindings;
-    if (!namedBindings) return;
-    if (api.isNamedImports(namedBindings as Parameters<typeof api.isNamedImports>[0])) {
-      const imports = namedBindings as { elements: Array<{ name: { getText(): string }; propertyName?: { getText(): string } }> };
-      for (const el of imports.elements) {
-        bindings.set(el.name.getText(), {
+    const named = clause.namedBindings;
+    if (!named) continue;
+    if (api.isNamespaceImport(named)) {
+      bindings.set(named.name.text, { specifier, exportName: "*", namespace: true });
+    } else {
+      for (const el of named.elements) {
+        bindings.set(el.name.text, {
           specifier,
-          exportName: el.propertyName?.getText() ?? el.name.getText(),
+          exportName: (el.propertyName ?? el.name).text,
           namespace: false,
         });
       }
-    } else if (api.isNamespaceImport(namedBindings as Parameters<typeof api.isNamespaceImport>[0])) {
-      const ns = namedBindings as { name: { getText(): string } };
-      bindings.set(ns.name.getText(), { specifier, exportName: "*", namespace: true });
     }
-  });
-
-  return bindings;
+  }
 }
 
-function importBindingForParent(
-  parentExpression: string | undefined,
+function importBindingForName(
+  name: string,
   imports: Map<string, ImportBinding>,
 ): { specifier: string; exportName: string } | null {
-  if (!parentExpression) return null;
-  const parts = parentExpression.split(".");
+  const parts = name.split(".");
   const binding = imports.get(parts[0]);
   if (!binding) return null;
   if (binding.namespace) {
     const exportName = parts.slice(1).join(".");
     return exportName ? { specifier: binding.specifier, exportName } : null;
   }
-  return { specifier: binding.specifier, exportName: binding.exportName };
+  return { specifier: binding.specifier, exportName: [binding.exportName, ...parts.slice(1)].join(".") };
 }
 
-function mergeImportedParentSigs(
-  api: TsApi,
-  parentExpression: string | undefined,
-  filePath: string | null,
-  imports: Map<string, ImportBinding>,
-  visited: Set<string>,
-  result: TypeSignatureMap,
-): boolean {
-  if (!filePath) return false;
-  const binding = importBindingForParent(parentExpression, imports);
-  if (!binding) return false;
-
-  const resolvedPath = resolveModulePath(api, binding.specifier, filePath);
-  if (!resolvedPath || visited.has(visitKey(resolvedPath, binding.exportName))) return false;
-  visited.add(visitKey(resolvedPath, binding.exportName));
-
-  try {
-    const source = readFileSync(resolvedPath, "utf-8");
-    const inherited = parseSourceForTypes(api, source, binding.exportName, resolvedPath, visited);
-    for (const [key, value] of inherited) {
-      if (!result.has(key)) result.set(key, value);
-    }
-    mergeDeclaredMembers(result, inherited);
-    return inherited.size > 0;
-  } catch {
-    return false;
-  }
-}
-
-function collectReExport(
-  api: TsApi,
-  node: unknown,
-  exportName: string | null,
-  filePath: string | null,
-  visited: Set<string>,
-  result: TypeSignatureMap,
-): void {
-  if (!api.isExportDeclaration(node as Parameters<typeof api.isExportDeclaration>[0])) return;
-  const n = node as { moduleSpecifier?: { text: string } };
-  if (!n.moduleSpecifier || typeof n.moduleSpecifier.text !== "string" || !filePath) return;
-
-  const resolvedPath = resolveModulePath(api, n.moduleSpecifier.text, filePath);
-  if (!resolvedPath || visited.has(visitKey(resolvedPath, exportName))) return;
-  visited.add(visitKey(resolvedPath, exportName));
-
-  try {
-    const resolvedSource = readFileSync(resolvedPath, "utf-8");
-    const resolvedSigs = parseSourceForTypes(api, resolvedSource, exportName, resolvedPath, visited);
-    for (const [key, value] of resolvedSigs) {
-      if (!result.has(key)) result.set(key, value);
-    }
-    mergeDeclaredMembers(result, resolvedSigs);
-  } catch {
-    // resolved file not readable, skip
-  }
-}
-
-function collectInheritanceChain(
-  api: TsApi,
-  exportName: string,
-  classMap: Map<string, unknown>,
-  filePath: string | null,
-  imports: Map<string, ImportBinding>,
-  visited: Set<string>,
-  result: TypeSignatureMap,
-): void {
-  const targetClass = classMap.get(exportName);
-  if (!targetClass) return;
-
-  const chainVisited = new Set<string>();
-  let current = exportName;
-  while (current) {
-    const decl = classMap.get(current);
-    if (!decl || chainVisited.has(current)) break;
-    chainVisited.add(current);
-    visitClass(api, decl, result);
-    const cls = decl as { heritageClauses?: Array<{ types: Array<{ expression: { getText(): string } }> }> };
-    const parent = cls.heritageClauses?.[0]?.types?.[0]?.expression?.getText();
-    if (parent && classMap.has(parent)) {
-      current = parent;
-    } else {
-      mergeImportedParentSigs(api, parent, filePath, imports, visited, result);
-      current = "";
-    }
-  }
-}
-
-// ── main parsing ───────────────────────────────────────────────────────────────
-
+// Resolve one export at a time. A barrel can rename the same symbol at
+// several boundaries, or re-export an imported binding without a "from".
 function parseSourceForTypes(
   ts: TsApi,
   source: string,
@@ -392,29 +259,157 @@ function parseSourceForTypes(
   visited: Set<string>,
 ): TypeSignatureMap {
   const sf = ts.createSourceFile(filePath ?? "input.ts", source, ts.ScriptTarget.Latest, true);
-  if (filePath) visited.add(visitKey(filePath, exportName));
   const result: TypeSignatureMap = new Map();
-  const api = ts;
-  const classMap = new Map<string, unknown>();
-  const imports = collectImportBindings(api, sf);
+  const imports = new Map<string, ImportBinding>();
+  collectImportBindings(ts, sf, imports);
+  const classes = new Map<string, TS.ClassDeclaration>();
+  const functions = new Map<string, TS.FunctionDeclaration>();
+  const interfaces = new Map<string, TS.InterfaceDeclaration[]>();
+  const constructors = new Map<string, string>();
+  const stars: string[] = [];
+  let localName = exportName;
 
-  function visit(node: unknown): void {
-    collectClassAndFunc(api, node, exportName, classMap, result);
-    collectModuleBody(api, node, visit);
-    collectReExport(api, node, exportName, filePath, visited, result);
-    api.forEachChild(node as Parameters<typeof api.forEachChild>[0], visit);
+  function follow(specifier: string, name: string | null): void {
+    if (!filePath) return;
+    const path = resolveModulePath(ts, specifier, filePath);
+    if (!path) return;
+    const key = visitKey(path, name);
+    if (visited.has(key)) return;
+    visited.add(key);
+    let contents: string;
+    try {
+      contents = readFileSync(path, "utf-8");
+    } catch {
+      return;
+    }
+    const signatures = parseSourceForTypes(ts, contents, name, path, visited);
+    for (const [member, signature] of signatures) {
+      if (!result.has(member)) result.set(member, signature);
+    }
+    mergeDeclaredMembers(result, signatures);
   }
 
-  api.forEachChild(sf, visit);
-
-  if (exportName) {
-    collectInheritanceChain(api, exportName, classMap, filePath, imports, visited, result);
-  } else {
-    for (const [, decl] of classMap) {
-      visitClass(api, decl, result);
+  for (const stmt of sf.statements) {
+    if (ts.isExportAssignment(stmt) && ts.isIdentifier(stmt.expression) &&
+        (exportName === "default" || exportName?.startsWith("default."))) {
+      localName = stmt.expression.text + exportName.slice("default".length);
+    }
+    if (!ts.isExportDeclaration(stmt)) continue;
+    const from = stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)
+      ? stmt.moduleSpecifier.text : null;
+    if (!exportName || !stmt.exportClause) {
+      if (from && exportName !== "default") stars.push(from);
+      continue;
+    }
+    if (!ts.isNamedExports(stmt.exportClause)) continue;
+    const match = stmt.exportClause.elements.find(el => el.name.text === exportName);
+    if (!match) continue;
+    localName = (match.propertyName ?? match.name).text;
+    if (from) {
+      follow(from, localName);
+      return result;
     }
   }
 
+  function visit(node: TS.Node, scope = ""): void {
+    if (ts.isModuleDeclaration(node) && node.body && ts.isModuleBlock(node.body)) {
+      // Ambient Node modules put their imports inside the declare module block.
+      if (ts.isStringLiteral(node.name)) collectImportBindings(ts, node.body, imports);
+      const prefix = ts.isIdentifier(node.name) && node.name.text !== "global"
+        ? scope + node.name.text + "." : scope;
+      ts.forEachChild(node.body, child => visit(child, prefix));
+      return;
+    }
+    if (ts.isClassDeclaration(node)) {
+      if (node.name) classes.set(node.name.text, node);
+      if (node.modifiers?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword)) classes.set("default", node);
+    } else if (ts.isInterfaceDeclaration(node)) {
+      const name = scope + node.name.text;
+      const declarations = interfaces.get(name) ?? [];
+      declarations.push(node);
+      interfaces.set(name, declarations);
+    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.type) {
+      const name = node.name.text;
+      if (ts.isImportTypeNode(node.type) && node.type.qualifier &&
+          ts.isLiteralTypeNode(node.type.argument) && ts.isStringLiteral(node.type.argument.literal)) {
+        imports.set(name, {
+          specifier: node.type.argument.literal.text,
+          exportName: node.type.qualifier.getText(),
+          namespace: false,
+        });
+      } else if (ts.isTypeLiteralNode(node.type)) {
+        // Generated bases may be declared as { new(...): import("./base").Instance }.
+        const instance = node.type.members.find(ts.isConstructSignatureDeclaration)?.type;
+        if (instance && ts.isImportTypeNode(instance) && instance.qualifier &&
+            ts.isLiteralTypeNode(instance.argument) && ts.isStringLiteral(instance.argument.literal)) {
+          imports.set(name, {
+            specifier: instance.argument.literal.text,
+            exportName: instance.qualifier.getText(),
+            namespace: false,
+          });
+        } else if (instance && ts.isTypeReferenceNode(instance)) {
+          constructors.set(name, instance.typeName.getText());
+        }
+      } else if (ts.isTypeQueryNode(node.type)) {
+        constructors.set(name, node.type.exprName.getText());
+      }
+    } else if (ts.isFunctionDeclaration(node) && node.name) {
+      const name = node.name.text;
+      if (!functions.has(scope + name)) functions.set(scope + name, node);
+      if ((!localName || name === localName) && !result.has(name)) {
+        result.set(name, {
+          params: extractParams(node.parameters),
+          returnType: node.type?.getText().replace(/\s+/g, " ").trim() ?? null,
+        });
+      }
+    }
+    ts.forEachChild(node, child => visit(child, scope));
+  }
+  ts.forEachChild(sf, visit);
+
+  if (!localName) {
+    for (const decl of classes.values()) visitClass(ts, decl, result, functions);
+  } else {
+    const seen = new Set<string>();
+    function collect(name: string): void {
+      if (seen.has(name)) return;
+      seen.add(name);
+      const alias = constructors.get(name);
+      if (alias && alias !== name && !classes.has(name)) {
+        collect(alias);
+        return;
+      }
+      const cls = classes.get(name);
+      const declarations: InstanceDeclaration[] = [...(interfaces.get(name) ?? [])];
+      if (cls) declarations.unshift(cls);
+      if (!declarations.length) {
+        const binding = importBindingForName(name, imports);
+        if (binding) follow(binding.specifier, binding.exportName);
+        return;
+      }
+      // Visit all merged declarations before bases so overrides win.
+      for (const decl of declarations) visitClass(ts, decl, result, functions);
+      for (const decl of declarations) {
+        const bases = decl.heritageClauses?.find(h => h.token === ts.SyntaxKind.ExtendsKeyword);
+        for (const base of bases?.types ?? []) collect(base.expression.getText());
+      }
+    }
+    collect(localName);
+    // A declaration may expose only a constructor, with its entire
+    // method contract supplied by an implemented interface.
+    if (!result.size) {
+      const contracts = classes.get(localName)?.heritageClauses?.find(h => h.token === ts.SyntaxKind.ImplementsKeyword);
+      for (const contract of contracts?.types ?? []) collect(contract.expression.getText());
+    }
+    // @types/node splits Buffer across two declaration files referenced
+    // from its index. Parsing only buffer.d.ts loses slice and subarray.
+    if (localName === "Buffer" && filePath?.endsWith(join("@types", "node", "buffer.d.ts"))) {
+      follow("./buffer.buffer", "Buffer");
+    }
+  }
+  if (!localName || !result.size) {
+    for (const specifier of stars) follow(specifier, exportName);
+  }
   return result;
 }
 

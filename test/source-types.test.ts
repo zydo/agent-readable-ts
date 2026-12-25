@@ -213,6 +213,36 @@ export declare class Child extends Base {
       });
     });
 
+    it("resolves generated constructors and renamed re-exports without following unrelated symbols", () => {
+      const source = `
+        export { Impl as Client } from "./impl";
+        export { Client as Other } from "./other";
+      `;
+      writeFileSync(join(FIXTURES_DIR, "other.d.ts"), "export class Client { wrong(): never; }");
+      writeFileSync(join(FIXTURES_DIR, "impl.d.ts"), `
+        declare const Base: { new(): import("./types").Instance };
+        export class Impl extends Base { own(): boolean; }
+      `);
+      writeFileSync(join(FIXTURES_DIR, "types.d.ts"), "export interface Instance { load(id: number): string; }");
+      const sigs = parseTypeSignatures(source, "Client", join(FIXTURES_DIR, "index.d.ts"));
+      assert.equal(sigs?.get("own")?.returnType, "boolean");
+      assert.equal(sigs?.get("load")?.returnType, "string");
+      assert.ok(!sigs?.has("wrong"));
+    });
+
+    it("follows default namespace contracts for constructor-only classes", () => {
+      writeFileSync(join(FIXTURES_DIR, "base.d.ts"), `
+        export default Base;
+        declare class Base {}
+        declare namespace Base { interface Handler { handle(data: string): void; } }
+      `);
+      const sigs = parseTypeSignatures(`
+        import Alias from "./base";
+        export class Handler implements Alias.Handler { constructor(); }
+      `, "Handler", join(FIXTURES_DIR, "index.d.ts"));
+      assert.equal(sigs?.get("handle")?.params[0].type, "string");
+    });
+
     it("tracks re-export visits per requested export while resolving inheritance", () => {
       const basePath = join(FIXTURES_DIR, "base.d.ts");
       const childPath = join(FIXTURES_DIR, "child.d.ts");
@@ -359,5 +389,58 @@ describe("resolvePackageTypesPath", () => {
 
   it("returns null for a package that is not installed", () => {
     assert.equal(resolvePackageTypesPath("nonexistent-pkg-xyz-98765"), null);
+  });
+});
+
+describe("class declaration shapes", () => {
+  it("resolves a typeof field alongside a direct method", () => {
+    const sigs = parseTypeSignatures(`
+      declare function lookup(host: string): number;
+      export class Resolver { resolve: typeof lookup; cancel(): void; }
+    `, "Resolver");
+    assert.deepEqual(sigs?.get("resolve"), {
+      params: [{ name: "host", type: "string" }],
+      returnType: "number",
+    });
+    assert.equal(sigs?.get("cancel")?.returnType, "void");
+  });
+
+  it("preserves declared methods alongside callable fields and inheritance", () => {
+    const sigs = parseTypeSignatures(`
+      declare class Body {
+        readonly text: () => Promise<string>;
+        private hidden: () => number;
+        read: (value: string) => string;
+      }
+      export class Request extends Body {
+        clone(): Request;
+        read: ((value: number) => number);
+      }`, "Request");
+    assert.deepEqual(sigs?.get("text"), { params: [], returnType: "Promise<string>" });
+    assert.equal(sigs?.get("clone")?.returnType, "Request");
+    assert.equal(sigs?.get("read")?.params[0].type, "number");
+    assert.ok(!sigs?.declaredMembers?.has("hidden"));
+  });
+
+  it("merges instance interfaces without leaking static signatures", () => {
+    const sigs = parseTypeSignatures(`
+      declare namespace Events {
+        interface Base { count(): number; }
+      }
+      interface Emitter extends Events.Base { listen(type: string): void; }
+      class Emitter { static count(target: Emitter): number; }
+    `, "Emitter");
+    assert.deepEqual(sigs?.get("count"), { params: [], returnType: "number" });
+    assert.equal(sigs?.get("listen")?.params[0].type, "string");
+  });
+
+  it("resolves a constructor's instance type and ignores cycles", () => {
+    const sigs = parseTypeSignatures(`
+      interface A extends B { a(): string; }
+      interface B extends A { b(): boolean; }
+      export declare const Factory: { new (): A };
+    `, "Factory");
+    assert.equal(sigs?.get("a")?.returnType, "string");
+    assert.equal(sigs?.get("b")?.returnType, "boolean");
   });
 });

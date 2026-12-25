@@ -72,6 +72,21 @@ example `NODE_OPTIONS="--import tsx" npx agent-readable-ts ./src/widget.ts:Widge
 
 Two tool options (`npx` and `pnpm`) — pick whichever matches your package manager. Each one-off command runs the CLI without adding a dependency to the current project, and the downloaded package is cached, so repeat runs start instantly. Replace `commander` with any installed package, Node builtin, or local file target.
 
+To inspect the methods of a particular class, include the export name. For
+example, in a project with `undici` installed, either command shows the
+methods of `Request`, including inherited signatures such as
+`text(): Promise<string>`.
+
+```sh
+npx agent-readable-ts undici:Request
+pnpm dlx agent-readable-ts undici:Request
+```
+
+The one-off CLI reads declarations from the target project. If a library
+ships its types separately, install its matching `@types` package in that
+project. Methods without a resolvable declaration can still appear with
+runtime parameter names alone. Repeating the command does not add types.
+
 ### npm
 
 ```sh

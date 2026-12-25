@@ -100,7 +100,8 @@ export function agentHelp(target: unknown, typeSigs?: TypeSignatureMap): string 
   if (directOutput !== null) return directOutput;
 
   if (typeof target === "function") {
-    if (isClassConstructor(target)) {
+    // A function-style constructor may inherit its entire public surface.
+    if (isClassConstructor(target) || (typeSigs?.declaredMembers?.size && protoOf(target))) {
       const proto = protoOf(target);
       if (proto) {
         const instance = Object.create(proto);
