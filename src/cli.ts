@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// SPDX-FileCopyrightText: 2026 zydo and other agent-readable-ts contributors
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 import { agentHelp } from "./index.js";
 import { resolvePackageTypesPath, listPackageExports, resolveBuiltinTypesPath } from "./source-types.js";
 import {

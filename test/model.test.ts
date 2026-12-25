@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 zydo and other agent-readable-ts contributors
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 import { describe, it, before, mock } from "node:test";
 import assert from "node:assert/strict";
 import type * as Model from "../src/model.js";

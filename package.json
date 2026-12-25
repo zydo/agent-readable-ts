@@ -24,6 +24,7 @@
     "agent-readable-ts": "dist/src/cli.js"
   },
   "files": [
+    "NOTICE",
     "docs",
     "dist/src"
   ],
@@ -41,7 +42,7 @@
     "documentation",
     "protocol"
   ],
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "engines": {
     "node": ">=20.6.0"
   },

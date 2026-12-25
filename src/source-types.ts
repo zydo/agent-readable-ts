@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 zydo and other agent-readable-ts contributors
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 import type { TypeSignatureMap, ParamTypeInfo } from "./model.js";
 import { createRequire } from "node:module";
 import { existsSync, readFileSync, statSync } from "node:fs";

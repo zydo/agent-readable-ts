@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 zydo and other agent-readable-ts contributors
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync, mkdirSync, rmSync, chmodSync } from "node:fs";

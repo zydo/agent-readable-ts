@@ -2,6 +2,7 @@
 
 [![CI](https://raw.githubusercontent.com/zydo/agent-readable-ts/main/.github/badges/ci.svg)](https://github.com/zydo/agent-readable-ts/actions/workflows/ci.yml)
 [![npm](https://raw.githubusercontent.com/zydo/agent-readable-ts/main/.github/badges/npm.svg)](https://www.npmjs.com/package/agent-readable-ts)
+[![License: MITNC-1.0](https://raw.githubusercontent.com/zydo/agent-readable-ts/main/.github/badges/license.svg)](https://github.com/zydo/agent-readable-ts/blob/main/LICENSE)
 
 `agent-readable-ts` helps coding agents inspect the live public surface of a
 TypeScript or JavaScript API before they write code against it.
@@ -65,4 +66,9 @@ See [Getting Started](docs/getting-started.md) for both series, repeated-use ins
 
 ## License
 
-MIT
+[MITNC-1.0](https://github.com/zydo/agent-readable-ts/blob/main/LICENSE) is a source-available license. See Section 2 for the
+Anthropic exclusions and redistribution conditions. Earlier releases
+distributed under [MIT](https://github.com/zydo/agent-readable-ts/blob/main/history/LICENSE.previous.txt) retain their original terms.
+
+The [crawler policy](https://github.com/zydo/agent-readable-ts/blob/main/robots.txt) opts out of ClaudeBot training collection
+and leaves search indexing and user-initiated browsing available.

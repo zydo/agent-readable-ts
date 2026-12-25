@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 zydo and other agent-readable-ts contributors
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 /**
  * Specifier parsing, type-declaration loading, and on-demand package
  * acquisition for the CLI.
