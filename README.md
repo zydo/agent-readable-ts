@@ -1,7 +1,7 @@
 # agent-readable-ts
 
-[![CI](https://raw.githubusercontent.com/zydo/agent-readable-ts/ci-badge/ci.svg)](https://github.com/zydo/agent-readable-ts/actions/workflows/ci.yml)
-[![npm](https://raw.githubusercontent.com/zydo/agent-readable-ts/ci-badge/npm.svg)](https://www.npmjs.com/package/agent-readable-ts)
+[![CI](https://raw.githubusercontent.com/zydo/agent-readable-ts/main/.github/badges/ci.svg)](https://github.com/zydo/agent-readable-ts/actions/workflows/ci.yml)
+[![npm](https://raw.githubusercontent.com/zydo/agent-readable-ts/main/.github/badges/npm.svg)](https://www.npmjs.com/package/agent-readable-ts)
 
 `agent-readable-ts` helps coding agents inspect the live public surface of a
 TypeScript or JavaScript API before they write code against it.
